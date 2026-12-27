@@ -24,11 +24,18 @@ async function getJson(url) {
   try { const r = await fetch(url + '?_=' + Date.now()); if (!r.ok) return null; return await r.json(); } catch (e) { return null; }
 }
 
-async function open(browser, url, readySel) {
+async function open(browser, url, readySel, readyFn, readyArg) {
   const page = await browser.newPage();
+  // problems seen while the page loaded (query strings are cut off so no keys can end up in the public log)
+  page.diag = { bad: [], errs: [] };
+  const cut = u => u.replace(/\?.*$/, '').slice(0, 120);
+  page.on('response', r => { if (r.status() >= 400) page.diag.bad.push(r.status() + ' ' + cut(r.url())); });
+  page.on('requestfailed', r => page.diag.bad.push('failed ' + cut(r.url())));
+  page.on('pageerror', e => page.diag.errs.push(String(e.message).slice(0, 150)));
   await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
   await page.goto(url, { waitUntil: 'networkidle2', timeout: 45000 });
-  if (readySel) { try { await page.waitForSelector(readySel, { timeout: 15000 }); } catch (e) {} }
+  if (readyFn) { try { await page.waitForFunction(readyFn, { timeout: 15000 }, readyArg); } catch (e) {} }
+  else if (readySel) { try { await page.waitForSelector(readySel, { timeout: 15000 }); } catch (e) {} }
   await sleep(600);
   return page;
 }
@@ -286,6 +293,14 @@ function qmDayInPage() {
   return out;
 }
 
+// Runs in the page: true once game tables are drawn, or once the page's list of game days is drawn and this day is not in it
+function qmReady(day) {
+  const hasGame = [...document.querySelectorAll('table thead th')].some(th => /^(Final|\d{1,2}:\d{2})/i.test(th.textContent.trim()));
+  if (hasGame) return true;
+  const txt = document.body.innerText;
+  return /\d{4}-\d{2}-\d{2}, [^\n(]+\(\d+ (Parties|Games)\)/.test(txt) && !txt.includes(day + ',');
+}
+
 function qmTime(status) {
   const m = status.match(/^(\d{1,2}):(\d{2})\s*(HN[AE])?/i);
   if (!m) return '';
@@ -299,11 +314,21 @@ async function scrapeQm(browser, prev) {
   const prevGames = (prev && prev.games) || [];
   const from = addDays(today, prevGames.length ? -BACK_DAYS : -FIRST_RUN_BACK), to = addDays(today, AHEAD_DAYS);
   const games = [];
-  let okDays = 0;
+  let okDays = 0, diagShown = 0;
   for (const day of range(from, to)) {
-    const page = await open(browser, `${QM.base}/scores/${day}`, 'table');
+    const page = await open(browser, `${QM.base}/scores/${day}`, null, qmReady, day);
     let res = null;
     try { res = await page.evaluate(qmDayInPage); } catch (e) { console.error('QMJHL day failed', day, e.message); }
+    if (res && !res.length && diagShown < 2) {     // nothing found: say why in the log (first two days only)
+      diagShown++;
+      try {
+        const info = await page.evaluate(() => ({ title: document.title, tables: document.querySelectorAll('table').length, text: document.body.innerText.replace(/\s+/g, ' ').slice(0, 300) }));
+        console.log(`QMJHL ${day}: no game tables. title="${info.title}" tables=${info.tables}`);
+        console.log('  page text: ' + info.text);
+        console.log('  load problems: ' + (page.diag.bad.filter(x => /chl\.ca|leaguestat|hockeytech|fanreach/i.test(x)).slice(0, 8).join(' | ') || 'none'));
+        console.log('  script errors: ' + (page.diag.errs.slice(0, 4).join(' | ') || 'none'));
+      } catch (e) {}
+    }
     await page.close();
     if (!res) continue;
     okDays++;
@@ -428,12 +453,13 @@ async function main() {
     const prevM = await getJson(SITE + '/mhl.json'), prevQ = await getJson(SITE + '/qmjhl.json');
     if (!prevM) console.log('(no previous mhl.json - first run)');
     if (!prevQ) console.log('(no previous qmjhl.json - first run)');
-    const m = await scrapeMhl(browser, prevM);
-    const q = await scrapeQm(browser, prevQ);
+    const only = (process.env.ONLY || '').toLowerCase();       // 'qmjhl' or 'mhl' to test one league alone
+    const m = only === 'qmjhl' ? null : await scrapeMhl(browser, prevM);
+    const q = only === 'mhl' ? null : await scrapeQm(browser, prevQ);
     if (m) { fs.writeFileSync('mhl.json', JSON.stringify(m, null, 2)); wrote++; console.log(`MHL: ${m.games.length} games, ${m.standings.length} standings rows`); }
-    else console.error('MHL: nothing read - not writing');
+    else if (only !== 'qmjhl') console.error('MHL: nothing read - not writing');
     if (q) { fs.writeFileSync('qmjhl.json', JSON.stringify(q, null, 2)); wrote++; console.log(`QMJHL: ${q.games.length} games`); }
-    else console.error('QMJHL: nothing read - not writing');
+    else if (only !== 'mhl') console.error('QMJHL: nothing read - not writing');
 
     // box scores for games that have started in the last BOX_BACK_DAYS days
     const today = halifaxToday(), cutoff = addDays(today, -BOX_BACK_DAYS);
