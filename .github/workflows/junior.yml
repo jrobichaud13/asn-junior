@@ -1,0 +1,39 @@
+name: Junior hockey scraper (MHL and QMJHL)
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'      # every 10 minutes (GitHub's minimum is 5)
+  workflow_dispatch:             # lets you press "Run workflow" by hand to test
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: junior-scraper   # never two runs at once
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install Puppeteer
+        run: npm install puppeteer
+      - name: Run the scraper
+        run: node junior_scraper.js
+      - name: Upload the files to Web Hosting Canada
+        env:
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASS: ${{ secrets.FTP_PASS }}
+        run: |
+          for f in mhl.json qmjhl.json; do
+            if [ -f "$f" ]; then
+              curl --fail --silent --show-error --ssl --ftp-create-dirs \
+                -T "$f" --user "$FTP_USER:$FTP_PASS" "ftp://$FTP_HOST/$f"
+            fi
+          done
+          for f in box/*.json; do
+            if [ -f "$f" ]; then
+              curl --fail --silent --show-error --ssl --ftp-create-dirs \
+                -T "$f" --user "$FTP_USER:$FTP_PASS" "ftp://$FTP_HOST/$f"
+            fi
+          done
