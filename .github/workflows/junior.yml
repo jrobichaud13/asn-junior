@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: '*/10 * * * *'      # every 10 minutes (GitHub's minimum is 5)
   workflow_dispatch:             # lets you press "Run workflow" by hand to test
+    inputs:
+      only:
+        description: 'Which league to read (use qmjhl for a quick test)'
+        type: choice
+        default: both
+        options: [both, qmjhl, mhl]
 
 jobs:
   scrape:
@@ -18,6 +24,8 @@ jobs:
       - name: Install Puppeteer
         run: npm install puppeteer
       - name: Run the scraper
+        env:
+          ONLY: ${{ inputs.only == 'both' && '' || inputs.only }}
         run: node junior_scraper.js
       - name: Upload the files to Web Hosting Canada
         env:
