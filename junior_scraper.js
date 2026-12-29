@@ -177,6 +177,7 @@ function parseMhlBox(text, title) {
       const c = L[iSc + k].split('\t'); const vals = c.slice(1);
       const per = vals.slice(0, ti).map(num);
       per.forEach((v, i) => { (box.periods[i] = box.periods[i] || { label: i < 3 ? ['1st', '2nd', '3rd'][i] : (i === 3 ? 'OT' : 'OT' + (i - 2)), away: 0, home: 0 })[side] = v; });
+      box[side].score = (ti >= 0 && /^-?\d+$/.test((vals[ti] || '').trim())) ? +vals[ti] : per.reduce((a, b) => a + b, 0);   // final score = the Total column
       const pp = (vals[ti + 1] || '').match(/(\d+)\s*\/\s*(\d+)/);
       box.powerplay[side] = { goals: pp ? +pp[1] : 0, opps: pp ? +pp[2] : 0 };
     }
@@ -482,7 +483,8 @@ async function main() {
       const file = `box/${g.id}.json`;
       let old = null; try { old = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
       if (!old) old = await getJson(`${SITE}/box/${g.id}.json`);
-      if (old && old.final && (g.date < cutoff || (old.updatedAt && Date.now() - Date.parse(old.updatedAt) < 6 * 3600 * 1000))) continue;   // already saved: leave older games alone, refresh recent ones every 6 hours
+      const badScore = old && old.away && old.home && !old.away.score && !old.home.score && (old.periods || []).some(p => p.away || p.home);   // saved with a 0-0 score by mistake: read it again
+      if (old && old.final && !badScore && (g.date < cutoff || (old.updatedAt && Date.now() - Date.parse(old.updatedAt) < 6 * 3600 * 1000))) continue;   // already saved: leave older games alone, refresh recent ones every 6 hours
       const b = await fn(browser, g, old);
       if (b) { fs.writeFileSync(file, JSON.stringify(b)); done++; console.log('box saved', g.id); }
       await sleep(1000);
