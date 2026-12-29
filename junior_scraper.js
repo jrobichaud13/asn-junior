@@ -12,7 +12,10 @@ const fs = require('fs');
 
 const SITE = 'https://atlanticsportsnetwork.ca/asn/data';   // where the live files are (to keep older games)
 const BACK_DAYS = 3, AHEAD_DAYS = 7, FIRST_RUN_BACK = 14;    // scores window; first run reaches back further
-const BOX_BACK_DAYS = 2, MAX_BOX_PER_RUN = 25;
+const BOX_BACK_DAYS = 2, BOX_MISSING_BACK_DAYS = 14, MAX_BOX_PER_RUN = 25;   // refresh recent games; fill in any missing box score up to 14 days back
+// QMJHL: chl.ca (Cloudflare) refuses automated visitors (403 / "verifying you are not a bot"), so this stays OFF
+// until the CHL / its data provider gives permission or a feed. Set to true only after that.
+const QM_ON = false;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ───────── dates (Atlantic time) ─────────
@@ -319,6 +322,10 @@ async function scrapeQm(browser, prev) {
     const page = await open(browser, `${QM.base}/scores/${day}`, null, qmReady, day);
     let res = null;
     try { res = await page.evaluate(qmDayInPage); } catch (e) { console.error('QMJHL day failed', day, e.message); }
+    if (res && !res.length && page.diag.bad.some(x => /^403 .*chl\.ca/.test(x))) {
+      console.error(`QMJHL ${day}: chl.ca is refusing automated visitors (403) - stopping, not retrying`);
+      await page.close(); return null;
+    }
     if (res && !res.length && diagShown < 2) {     // nothing found: say why in the log (first two days only)
       diagShown++;
       try {
@@ -455,18 +462,19 @@ async function main() {
     if (!prevQ) console.log('(no previous qmjhl.json - first run)');
     const only = (process.env.ONLY || '').toLowerCase();       // 'qmjhl' or 'mhl' to test one league alone
     const m = only === 'qmjhl' ? null : await scrapeMhl(browser, prevM);
-    const q = only === 'mhl' ? null : await scrapeQm(browser, prevQ);
+    const q = (only === 'mhl' || !QM_ON) ? null : await scrapeQm(browser, prevQ);
     if (m) { fs.writeFileSync('mhl.json', JSON.stringify(m, null, 2)); wrote++; console.log(`MHL: ${m.games.length} games, ${m.standings.length} standings rows`); }
     else if (only !== 'qmjhl') console.error('MHL: nothing read - not writing');
     if (q) { fs.writeFileSync('qmjhl.json', JSON.stringify(q, null, 2)); wrote++; console.log(`QMJHL: ${q.games.length} games`); }
-    else if (only !== 'mhl') console.error('QMJHL: nothing read - not writing');
+    else if (QM_ON && only !== 'mhl') console.error('QMJHL: nothing read - not writing');
+    else if (!QM_ON) console.log('QMJHL: switched off (waiting for permission from the CHL)');
 
     // box scores for games that have started in the last BOX_BACK_DAYS days
-    const today = halifaxToday(), cutoff = addDays(today, -BOX_BACK_DAYS);
+    const today = halifaxToday(), cutoff = addDays(today, -BOX_BACK_DAYS), cutoffMissing = addDays(today, -BOX_MISSING_BACK_DAYS);
     const due = [];
     for (const [data, fn] of [[m, mhlBox], [q, qmBox]]) {
       if (!data) continue;
-      for (const g of data.games) if (g.status === 'final' && g.date >= cutoff) due.push([g, fn]);
+      for (const g of data.games) if ((g.status === 'final' && g.date >= cutoffMissing) || g.live) due.push([g, fn]);   // finals, plus games under way
     }
     let done = 0;
     for (const [g, fn] of due) {
@@ -474,7 +482,7 @@ async function main() {
       const file = `box/${g.id}.json`;
       let old = null; try { old = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {}
       if (!old) old = await getJson(`${SITE}/box/${g.id}.json`);
-      if (old && old.final && old.updatedAt && Date.now() - Date.parse(old.updatedAt) < 6 * 3600 * 1000) continue;   // final and fresh enough
+      if (old && old.final && (g.date < cutoff || (old.updatedAt && Date.now() - Date.parse(old.updatedAt) < 6 * 3600 * 1000))) continue;   // already saved: leave older games alone, refresh recent ones every 6 hours
       const b = await fn(browser, g, old);
       if (b) { fs.writeFileSync(file, JSON.stringify(b)); done++; console.log('box saved', g.id); }
       await sleep(1000);
